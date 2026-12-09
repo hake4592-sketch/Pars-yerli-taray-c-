@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'theme', 'defaultViewport', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'theme', 'defaultViewport', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.theme is string
+        && data.theme in ['light', 'dark']
+        && data.defaultViewport is string
+        && data.defaultViewport in ['1280', '768', '390']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['ownerId', 'url', 'title', 'domain', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'url', 'title', 'domain', 'createdAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.url is string
+        && data.url.size() >= 4
+        && data.url.size() <= 1024
+        && data.url.matches('^(https?|wipstr):\\/\\/.*')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.domain is string
+        && data.domain.size() >= 1
+        && data.domain.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidHistoryEntry(data) {
+      return data.keys().hasAll(['ownerId', 'url', 'title', 'domain', 'visitedAt'])
+        && data.keys().hasOnly(['ownerId', 'url', 'title', 'domain', 'visitedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.url is string
+        && data.url.size() >= 4
+        && data.url.size() <= 1024
+        && data.url.matches('^(https?|wipstr):\\/\\/.*')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 180
+        && data.domain is string
+        && data.domain.size() >= 1
+        && data.domain.size() <= 160
+        && data.visitedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'photoURL',
+          'theme',
+          'defaultViewport',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId);
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(bookmarkId)
+          && request.auth.uid == userId
+          && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && request.auth.uid == userId
+          && existing().ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(bookmarkId)
+          && request.auth.uid == userId
+          && isValidBookmark(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(bookmarkId)
+          && request.auth.uid == userId
+          && isValidBookmark(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(bookmarkId)
+          && request.auth.uid == userId
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /history/{historyId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(historyId)
+          && request.auth.uid == userId
+          && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && request.auth.uid == userId
+          && existing().ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(historyId)
+          && request.auth.uid == userId
+          && isValidHistoryEntry(incoming())
+          && incoming().visitedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(historyId)
+          && request.auth.uid == userId
+          && isValidHistoryEntry(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().url == existing().url
+          && incoming().visitedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'domain', 'visitedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(historyId)
+          && request.auth.uid == userId
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
